@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Christmas Gift Randomizer</title>
+<style>
+  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+  body { margin: 0; min-height: 100vh; background: linear-gradient(135deg, #0f2318, #1b3a2a); color: #fff; display: flex; justify-content: center; padding: 24px; }
+  .app { width: 100%; max-width: 720px; }
+  h1 { text-align: center; }
+  .tabs { display: flex; gap: 8px; justify-content: center; margin: 16px 0; }
+  .tabs button { padding: 8px 16px; border: none; border-radius: 8px; cursor: pointer; background: #ffffff22; color: #fff; font-size: 15px; }
+  .tabs button.active { background: #c0392b; }
+  .card { background: #fff; color: #222; border-radius: 12px; padding: 20px; }
+  textarea, input { width: 100%; padding: 10px; border: 1px solid #ccc; border-radius: 8px; font-size: 15px; margin-bottom: 12px; }
+  .btn { padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer; font-size: 15px; background: #1e7e4a; color: #fff; }
+  .btn.secondary { background: #555; }
+  .btn.danger { background: #c0392b; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+  .code { font-family: monospace; background: #f0f0f0; padding: 2px 6px; border-radius: 4px; }
+  .msg { margin-top: 10px; font-weight: 600; }
+  .hidden { display: none; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .section { margin-top: 16px; border-top: 1px solid #eee; padding-top: 12px; }
+  .banner { background: #fff3cd; color: #856404; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>🎁 Christmas Gift Randomizer</h1>
+  <div id="banner" class="banner hidden"></div>
+  <div class="tabs">
+    <button id="tabOrg" class="active" onclick="showView('org')">Organizer</button>
+    <button id="tabPart" onclick="showView('part')">Participant</button>
+  </div>
+
+  <div id="viewOrg" class="card">
+    <div id="setup">
+      <p>Enter one participant per line, then randomize. The exchange is saved to Google Sheets, and you get a shareable link (the exchange ID is in the URL).</p>
+      <textarea id="names" rows="6" placeholder="Alice&#10;Bob&#10;Carol"></textarea>
+      <button class="btn" onclick="randomize()">🎲 Randomize</button>
+      <div id="orgMsg" class="msg"></div>
+    </div>
+    <div id="results" class="hidden">
+      <h3>Assignments (organizer record)</h3>
+      <p>Share link: <span class="code" id="shareLink"></span></p>
+      <table>
+        <thead><tr><th>Giver</th><th>Reveal code</th><th>Buys for</th><th>Wishlist</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div class="row">
+        <button class="btn" onclick="copyRecord()">📋 Copy record</button>
+        <button class="btn secondary" onclick="downloadCSV()">⬇️ Download CSV</button>
+        <button class="btn danger" onclick="newExchange()">🔄 New exchange</button>
+      </div>
+      <div id="copyMsg" class="msg"></div>
+    </div>
+  </div>
+
+  <div id="viewPart" class="card hidden">
+    <p>Open the share link you received, then enter your name and private reveal code to see who you're buying for.</p>
+    <input id="pName" placeholder="Your name">
+    <input id="pCode" placeholder="Your reveal code">
+    <button class="btn" onclick="reveal()">🎀 Reveal my assignment</button>
+    <div id="partMsg" class="msg"></div>
+
+    <div id="wishEditor" class="section hidden">
+      <strong>Your wishlist — <span id="wishName"></span>, list up to 3 gifts you'd like:</strong>
+      <input id="wish1" placeholder="Gift idea 1">
+      <input id="wish2" placeholder="Gift idea 2">
+      <input id="wish3" placeholder="Gift idea 3">
+      <button class="btn" onclick="saveWishes()">💾 Save wishlist</button>
+      <div id="wishMsg" class="msg"></div>
+    </div>
+
+    <div class="section">
+      <strong>Buying for someone? See their wishlist:</strong>
+      <input id="lookupName" placeholder="Their name">
+      <button class="btn secondary" onclick="lookupWishes()">🔍 Show wishlist</button>
+      <div id="lookupMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// Paste your Google Apps Script web app URL here, e.g.:
+// const API_URL = 'https://script.google.com/macros/s/AKfyc.../exec';
+const API_URL = '';
+const ID_KEY = 'giftExchangeId';
+let exchangeId = localStorage.getItem(ID_KEY) || (location.hash || '').replace('#', '') || null;
+let record = null;
+let revealedName = null;
+
+if (exchangeId) localStorage.setItem(ID_KEY, exchangeId);
+
+function banner(t) {
+  const b = document.getElementById('banner');
+  if (!t) { b.classList.add('hidden'); return; }
+  b.textContent = t;
+  b.classList.remove('hidden');
+}
+if (!API_URL) banner('Not configured yet: paste your Google Apps Script web app URL into API_URL in this file.');
+
+function apiGet(id) {
+  return fetch(API_URL + '?action=get&id=' + encodeURIComponent(id)).then(function (r) { return r.json(); });
+}
+function apiPost(payload) {
+  // text/plain keeps this a "simple" CORS request (no preflight) with Apps Script
+  return fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify(payload)
+  }).then(function (r) { return r.json(); });
+}
+
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function derangement(n) {
+  if (n < 2) return null;
+  for (let t = 0; t < 200; t++) {
+    const p = shuffle([...Array(n).keys()]);
+    if (p.every(function (v, i) { return v !== i; })) return p;
+  }
+  return [...Array(n).keys()].map(function (_, i) { return (i + 1) % n; });
+}
+function makeCode() {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const buf = new Uint32Array(6);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, function (v) { return chars[v % chars.length]; }).join('');
+}
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function msg(id, t, ok) {
+  const el = document.getElementById(id);
+  el.textContent = t;
+  el.style.color = ok ? '#1e7e4a' : '#c0392b';
+}
+function showView(v) {
+  const org = v === 'org';
+  document.getElementById('viewOrg').classList.toggle('hidden', !org);
+  document.getElementById('viewPart').classList.toggle('hidden', org);
+  document.getElementById('tabOrg').classList.toggle('active', org);
+  document.getElementById('tabPart').classList.toggle('active', !org);
+}
+function loadRecord() {
+  if (!exchangeId) return Promise.resolve(null);
+  return apiGet(exchangeId).then(function (d) {
+    if (d && !d.error) { record = d; render(); return d; }
+    record = null;
+    return null;
+  }).catch(function () { record = null; return null; });
+}
+function randomize() {
+  const names = [...new Set(document.getElementById('names').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean))];
+  if (names.length < 2) { msg('orgMsg', 'Add at least 2 participants.', false); return; }
+  const p = derangement(names.length);
+  const assignment = {}, codes = {};
+  names.forEach(function (g, i) { assignment[g] = names[p[i]]; codes[g] = makeCode(); });
+  msg('orgMsg', 'Saving to Google Sheets…', true);
+  apiPost({ action: 'create', names: names, assignment: assignment, codes: codes }).then(function (d) {
+    if (!d || d.error) { msg('orgMsg', 'Save failed: ' + (d && d.error), false); return; }
+    exchangeId = d.exchangeId;
+    localStorage.setItem(ID_KEY, exchangeId);
+    location.hash = exchangeId;
+    loadRecord().then(function () {
+      msg('orgMsg', 'Done! Share the link shown below with participants.', true);
+    });
+  }).catch(function () { msg('orgMsg', 'Save failed: cannot reach the API.', false); });
+}
+function render() {
+  if (!record) {
+    document.getElementById('setup').classList.remove('hidden');
+    document.getElementById('results').classList.add('hidden');
+    return;
+  }
+  document.getElementById('setup').classList.add('hidden');
+  document.getElementById('results').classList.remove('hidden');
+  document.getElementById('shareLink').textContent = location.origin + location.pathname + '#' + record.exchangeId;
+  const tb = document.getElementById('tbody');
+  tb.innerHTML = '';
+  record.people.forEach(function (p) {
+    const wishes = (p.wishes && p.wishes.length) ? p.wishes.join(', ') : '—';
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + esc(p.giver) + '</td><td><span class="code">' + esc(p.code) + '</span></td><td>' + esc(p.buysFor) + '</td><td>' + esc(wishes) + '</td>';
+    tb.appendChild(tr);
+  });
+}
+function reveal() {
+  const name = document.getElementById('pName').value.trim();
+  const code = document.getElementById('pCode').value.trim().toUpperCase();
+  if (!exchangeId) { revealedName = null; msg('partMsg', 'Open the share link you received first.', false); return; }
+  loadRecord().then(function (d) {
+    if (!d) { revealedName = null; msg('partMsg', 'Could not load this exchange.', false); return; }
+    const me = d.people.find(function (p) { return p.giver === name; });
+    if (me && me.code === code) {
+      revealedName = name;
+      msg('partMsg', '🎁 ' + name + ', you are buying a gift for ' + me.buysFor + '!', true);
+      showWishlistEditor(name, me.wishes || []);
+    } else {
+      revealedName = null;
+      document.getElementById('wishEditor').classList.add('hidden');
+      msg('partMsg', 'Name or code not recognized.', false);
+    }
+  });
+}
+function showWishlistEditor(name, wishes) {
+  document.getElementById('wishEditor').classList.remove('hidden');
+  document.getElementById('wishName').textContent = name;
+  for (let i = 1; i <= 3; i++) document.getElementById('wish' + i).value = wishes[i - 1] || '';
+}
+function saveWishes() {
+  if (!revealedName) return;
+  const wishes = [1, 2, 3].map(function (i) { return document.getElementById('wish' + i).value.trim(); }).filter(Boolean);
+  apiPost({ action: 'wishes', exchangeId: exchangeId, name: revealedName, wishes: wishes }).then(function (d) {
+    if (d && d.ok) { msg('wishMsg', 'Wishlist saved!', true); loadRecord(); }
+    else msg('wishMsg', 'Save failed: ' + (d && d.error), false);
+  }).catch(function () { msg('wishMsg', 'Save failed: cannot reach the API.', false); });
+}
+function lookupWishes() {
+  const name = document.getElementById('lookupName').value.trim();
+  if (!exchangeId) { msg('lookupMsg', 'Open the share link you received first.', false); return; }
+  loadRecord().then(function (d) {
+    if (!d) { msg('lookupMsg', 'Could not load this exchange.', false); return; }
+    const them = d.people.find(function (p) { return p.giver === name; });
+    if (them && them.wishes && them.wishes.length) msg('lookupMsg', '🎁 ' + name + ' would like: ' + them.wishes.join(', '), true);
+    else msg('lookupMsg', 'No wishlist saved for ' + (name || 'that name') + ' yet.', false);
+  });
+}
+function copyRecord() {
+  if (!record) return;
+  navigator.clipboard.writeText(JSON.stringify(record, null, 2)).then(function () { msg('copyMsg', 'Record copied to clipboard!', true); });
+}
+function downloadCSV() {
+  if (!record) return;
+  const rows = ['giver,reveal_code,buys_for,wishlist'].concat(record.people.map(function (p) {
+    return [p.giver, p.code, p.buysFor, (p.wishes || []).join('; ')].join(',');
+  }));
+  const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'gift-exchange.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function newExchange() {
+  localStorage.removeItem(ID_KEY);
+  exchangeId = null;
+  record = null;
+  revealedName = null;
+  location.hash = '';
+  document.getElementById('names').value = '';
+  msg('orgMsg', '', true);
+  render();
+}
+loadRecord();
+</script>
+</body>
+</html>
